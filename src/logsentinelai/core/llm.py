@@ -2,10 +2,10 @@
 LLM (Large Language Model) interface module
 Handles initialization and interaction with different LLM providers
 """
-import json
 import time
 import os
 import anthropic
+from anthropic import transform_schema
 import outlines
 import openai
 from google import genai
@@ -73,7 +73,7 @@ def initialize_llm_model(llm_provider=None, llm_model_name=None):
             logger.debug("Creating Anthropic client.")
             # outlines.from_anthropic() does not support structured output.
             # Return the Anthropic client directly; generate_with_model() handles
-            # structured output via tool calling.
+            # structured output via output_config.format (structured outputs).
             model = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         else:
             logger.error(f"Unsupported LLM provider: {llm_provider}")
@@ -87,15 +87,39 @@ def initialize_llm_model(llm_provider=None, llm_model_name=None):
         raise
 
 
+ANTHROPIC_SYSTEM_PROMPT = (
+    "You are a log analysis expert. Respond with a single JSON object that follows "
+    "the required output schema. Populate every required field."
+)
+
+
+def anthropic_request_args(prompt: str, model_class, model_name: str, max_tokens: int,
+                           effort: str = "") -> dict:
+    """Build the messages.create() arguments for current Claude models.
+
+    Structured outputs (output_config.format) constrain the answer to the analyzer's
+    Pydantic schema - the same guarantee the Ollama path gets from Outlines. The SDK's
+    transform_schema() adapts the Pydantic schema to what the API accepts (e.g. it moves
+    numeric limits like 0.0-1.0 into the description; Pydantic still enforces them later).
+
+    Replaces the old assistant prefill ('{') and temperature, which current Claude
+    models reject with a 400 error. effort (low/medium/high/max) is sent only if set.
+    """
+    output_config: dict = {"format": {"type": "json_schema", "schema": transform_schema(model_class)}}
+    if effort:
+        output_config["effort"] = effort
+    return {
+        "model": model_name,
+        "max_tokens": max_tokens,
+        "system": ANTHROPIC_SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": output_config,
+    }
+
+
 def _generate_anthropic(client: anthropic.Anthropic, prompt: str, model_class, model_name: str, max_tokens: int) -> str:
     """
-    Generate structured JSON output via Anthropic assistant prefill.
-
-    Anthropic does not support outlines structured output natively.
-    Tool calling was attempted but causes XML syntax contamination in last fields
-    for claude-haiku models. Instead, we use assistant prefill: injecting
-    '{"role": "assistant", "content": "{"}' forces the model to continue
-    from '{' and output pure JSON without XML markup.
+    Generate schema-constrained JSON with the Anthropic Messages API (structured outputs).
 
     Args:
         client: Anthropic client instance
@@ -107,34 +131,22 @@ def _generate_anthropic(client: anthropic.Anthropic, prompt: str, model_class, m
     Returns:
         JSON string matching model_class schema
     """
-    schema = model_class.model_json_schema()
+    args = anthropic_request_args(prompt, model_class, model_name, max_tokens,
+                                  effort=LLM_REASONING_EFFORT.get("anthropic", ""))
+    response = client.messages.create(**args)
 
-    # Anthropic does not allow temperature and top_p to be set simultaneously.
-    # Use temperature only (top_p is ignored for this provider).
-    # Assistant prefill with '{' forces the model to output pure JSON from the start,
-    # preventing XML tool-call syntax (<parameter>...</parameter>) contamination.
-    response = client.messages.create(
-        model=model_name,
-        max_tokens=max_tokens,
-        temperature=LLM_TEMPERATURE,
-        system=(
-            "You are a log analysis expert. "
-            "Output a single valid JSON object that strictly conforms to this schema:\n"
-            f"{json.dumps(schema)}\n"
-            "Rules: populate every required field, output pure JSON only, "
-            "no XML tags, no markdown, no extra text."
-        ),
-        messages=[
-            {"role": "user", "content": prompt},
-            {"role": "assistant", "content": "{"},
-        ],
-    )
+    # A declined or truncated answer is a failed chunk, not a verdict.
+    if response.stop_reason == "refusal":
+        category = getattr(getattr(response, "stop_details", None), "category", None)
+        raise ValueError(f"Anthropic model declined the request (refusal, category={category})")
+    if response.stop_reason == "max_tokens":
+        raise ValueError(f"Anthropic response hit max_tokens={max_tokens} before the JSON was complete")
 
-    for block in response.content:
-        if block.type == "text":
-            return "{" + block.text
-
-    raise ValueError("Anthropic response contained no text block")
+    # Current models may return thinking blocks first; the JSON is in the text block(s).
+    text = "".join(block.text for block in response.content if block.type == "text")
+    if not text.strip():
+        raise ValueError("Anthropic response contained no text block")
+    return text
 
 
 def generate_with_model(model, prompt, model_class, llm_provider=None):
@@ -157,7 +169,7 @@ def generate_with_model(model, prompt, model_class, llm_provider=None):
 
     max_tokens = LLM_MAX_TOKENS.get(provider, 8192)
 
-    # Anthropic uses tool calling (not outlines); handled separately.
+    # Anthropic uses its own structured outputs (not outlines); handled separately.
     if provider == "anthropic":
         model_name = LLM_MODELS.get(provider, "claude-haiku-4-5-20251001")
         try:

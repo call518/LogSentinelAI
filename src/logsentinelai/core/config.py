@@ -90,6 +90,8 @@ def _load_values() -> None:
         "ollama": os.getenv("LLM_REASONING_EFFORT_OLLAMA", "").strip(),
         "vllm": os.getenv("LLM_REASONING_EFFORT_VLLM", "").strip(),
         "openai": os.getenv("LLM_REASONING_EFFORT_OPENAI", "").strip(),
+        # Anthropic: sent as output_config.effort (low/medium/high/max); empty = model default
+        "anthropic": os.getenv("LLM_REASONING_EFFORT_ANTHROPIC", "").strip(),
     }
 
     RESPONSE_LANGUAGE = os.getenv("RESPONSE_LANGUAGE", "korean")
