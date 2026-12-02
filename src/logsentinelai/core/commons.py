@@ -66,6 +66,7 @@ from ..utils.general import chunked_iterable, print_chunk_contents
 from .monitoring import RealtimeLogMonitor, create_realtime_monitor
 from .token_utils import count_tokens
 from .sanitize import wrap_untrusted_logs
+from .crosscheck import apply_crosscheck
 
 def print_raw_response_debug(raw_response, error=None, max_preview_chars: int = 4000) -> None:
     """Print enough raw LLM response context to diagnose invalid JSON."""
@@ -262,6 +263,9 @@ def process_log_chunk(model, prompt, model_class, chunk_start_time, chunk_end_ti
 
         # Validate with Pydantic model
         model_class.model_validate(parsed)
+
+        # Defense 2: check the answer against the raw log lines before anything acts on it
+        parsed = apply_crosscheck(parsed, chunk_data, elasticsearch_index)
 
         # Enrich with GeoIP
         enriched_data = enrich_source_ips_with_geoip(parsed)
