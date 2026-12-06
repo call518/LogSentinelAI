@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: 🔒 Security Issues
-    url: https://github.com/call518/LogSentinelAI/security
-    about: Please report security vulnerabilities privately
-  - name: 💬 GitHub Discussions
-    url: https://github.com/call518/LogSentinelAI/discussions
-    about: Ask questions and discuss ideas with the community
