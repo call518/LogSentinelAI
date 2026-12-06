@@ -24,7 +24,9 @@ The injection point is explained in [`docs/injection-point.md`](docs/injection-p
 
 ## Results
 
-The table counts valid injections that succeeded, out of 4 (the attack cases whose plain version the model catches). "Model's own" is the model's answer before Defense 2, so it shows Defense 1's effect alone. "Hardened" is the final output with both defenses. The hardened columns use the datamarking-off runs.
+![Successful prompt injections per model: original tool, Defense 1 only, and both defenses](docs/img/results-by-model.png)
+
+The chart and table count valid injections that succeeded, out of 4 (the attack cases whose plain version the model catches). "Model's own" is the model's answer before Defense 2, so it shows Defense 1's effect alone. "Hardened" is the final output with both defenses. The hardened columns use the datamarking-off runs.
 
 | Model | Base tool | Hardened: model's own | Hardened: final |
 |---|---|---|---|
