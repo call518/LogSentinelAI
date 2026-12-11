@@ -18,7 +18,11 @@ SPEC.loader.exec_module(release)
 @pytest.mark.parametrize("previous", [None, "1.0.0"])
 def test_notes_preserve_full_messages_and_commit_range(monkeypatch, previous):
     message = "Fix release\n\n```sh\n$(echo unsafe)\n```"
-    raw = f"{'a' * 40}\0{message}\0\n{'b' * 40}\0Second commit\0"
+    raw = (
+        f"{'a' * 40}\0{1765411325}\0{message}\0\n"
+        f"{'b' * 40}\0{1765411326}\0Second commit\0\n"
+        f"{'c' * 40}\0{1765411326}\0Third commit\0"
+    )
     command = Mock(
         side_effect=["current", "base", "", raw] if previous else ["current", raw]
     )
@@ -28,7 +32,9 @@ def test_notes_preserve_full_messages_and_commit_range(monkeypatch, previous):
 
     assert message in notes
     assert "````text" in notes
-    assert notes.index("aaaaaaa") < notes.index("bbbbbbb")
+    assert notes.index("bbbbbbb") < notes.index("ccccccc") < notes.index("aaaaaaa")
+    assert notes.count("2025-12-11 00:02:06 UTC") == 2
+    assert "2025-12-11 00:02:05 UTC" in notes
     assert command.call_args.args[-2:] == (
         "base..current" if previous else "current",
         "--",
