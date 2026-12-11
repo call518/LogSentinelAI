@@ -4,6 +4,11 @@ Generated from Git history by `python scripts/generate_changelog.py`.
 Each release lists its non-merge commits in Git's topological order,
 excluding commits that change only CHANGELOG.md. Dates are in UTC.
 
+## [2.2.8](https://github.com/call518/LogSentinelAI/compare/2.2.7...2.2.8) - 2026-12-11
+
+- feat(release): generate changelog from Git tags ([40a55f3](https://github.com/call518/LogSentinelAI/commit/40a55f3b3506b01687a7232df02b6a05cdac4314))
+- fix(release): order notes by UTC author time ([0aa6238](https://github.com/call518/LogSentinelAI/commit/0aa62385f96476d75d733bab7116a9f0a389904d))
+
 ## [2.2.7](https://github.com/call518/LogSentinelAI/compare/2.2.6...2.2.7) - 2026-12-11
 
 - ci(deps): bump filelock from 4.2.4 to 4.3.0 ([6b41663](https://github.com/call518/LogSentinelAI/commit/6b41663b31409b4d565d10b1e2e9d8975d1fa482))
