@@ -1,24 +1,18 @@
 """CHANGELOG generation checks against a faked git history."""
 
-import importlib.util
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location(
-    "generate_changelog",
-    Path(__file__).parents[1] / "scripts" / "generate_changelog.py",
-)
-assert SPEC is not None and SPEC.loader is not None
-generator = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(generator)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.generate_changelog import changelog, github_repository, main  # noqa: E402
 
 URL = "https://github.com/owner/repo"
 # 1765411326 is 2025-12-11 00:02:06 UTC (2025-12-11 09:02:06 +0900).
 TAG_DATE = 1765411326
-# 1765497600 is 2025-12-12 00:00:00 UTC, used as "today" for a new version.
-TODAY = 1765497600
 LOG_PATHSPEC = ("--", ".", ":(exclude)CHANGELOG.md")
 
 
@@ -27,24 +21,26 @@ def fake_git(tags: list[str], logs: dict[str, list[tuple[str, str]]]):
 
     def git(*args: str) -> str:
         if args[0] == "for-each-ref":
+            assert args[1] == "--format=%(refname:lstrip=2)%00%(creatordate:unix)"
             return "\n".join(f"{tag}\0{TAG_DATE}" for tag in tags)
-        assert "--no-merges" in args
-        assert "--topo-order" in args
         assert args[-3:] == LOG_PATHSPEC
         assert "--full-history" in args
-        revision = args[-4]
-        assert revision.startswith("refs/tags/")
+        # Every end of a range is a full tag ref, never a bare (ambiguous) name.
+        ends = args[-4].split("..")
+        assert all(end.startswith("refs/tags/") for end in ends)
+        revision = "..".join(end.removeprefix("refs/tags/") for end in ends)
         return "".join(f"{sha}\0{subject}\0" for sha, subject in logs[revision])
 
     return git
 
 
-def render(tags, logs, upcoming=None) -> str:
-    with (
-        patch.object(generator, "git", fake_git(tags, logs)),
-        patch.object(generator, "time", return_value=TODAY),
-    ):
-        return generator.changelog("owner/repo", upcoming)
+def render(tags, logs, tag) -> str:
+    with patch("scripts.generate_changelog.git", fake_git(tags, logs)):
+        return changelog("owner/repo", tag)
+
+
+def headings(notes: str) -> list[str]:
+    return [line for line in notes.splitlines() if line.startswith("## ")]
 
 
 @pytest.mark.parametrize(
@@ -55,23 +51,34 @@ def render(tags, logs, upcoming=None) -> str:
         "https://github.com/owner/repo.git",
         "https://github.com/owner/repo/",
         "ssh://git@github.com/owner/repo.git",
+        "https://user:token@github.com/owner/repo.git",
+        "http://github.com/owner/repo",
     ],
 )
 def test_repository_comes_from_origin(url):
-    with patch.object(generator, "git", return_value=url) as git:
-        assert generator.github_repository() == "owner/repo"
+    with patch("scripts.generate_changelog.git", return_value=url) as git:
+        assert github_repository() == "owner/repo"
     git.assert_called_once_with("remote", "get-url", "origin")
 
 
 @pytest.mark.parametrize(
-    "url", ["git@gitlab.com:o/r.git", "https://notgithub.com/owner/repo.git"]
+    "url",
+    [
+        "git@gitlab.com:o/r.git",
+        # github.com only inside another host or path must not match.
+        "https://notgithub.com/o/r.git",
+        "https://github.com.example.org/o/r.git",
+        "https://example.org/github.com/o/r.git",
+        "https://github.com/o/r/extra",
+    ],
 )
-def test_non_github_origin_fails(url):
+def test_non_github_origin_fails_without_echoing_url(url):
     with (
-        patch.object(generator, "git", return_value=url),
-        pytest.raises(ValueError, match="not a GitHub repository"),
+        patch("scripts.generate_changelog.git", return_value=url),
+        pytest.raises(ValueError, match="not a GitHub repository") as error,
     ):
-        generator.github_repository()
+        github_repository()
+    assert url not in str(error.value)
 
 
 def test_releases_are_newest_first_without_untagged_commits():
@@ -79,13 +86,13 @@ def test_releases_are_newest_first_without_untagged_commits():
     notes = render(
         ["0.10.0", "0.9.0", "0.1.0"],
         {
-            "refs/tags/0.9.0..refs/tags/0.10.0": [("b" * 40, "Second")],
-            "refs/tags/0.1.0..refs/tags/0.9.0": [("a" * 40, "First fix")],
-            "refs/tags/0.1.0": [("9" * 40, "first commit")],
+            "0.9.0..0.10.0": [("b" * 40, "Second")],
+            "0.1.0..0.9.0": [("a" * 40, "First fix")],
+            "0.1.0": [("9" * 40, "first commit")],
         },
+        "0.10.0",
     )
-    headings = [line for line in notes.splitlines() if line.startswith("## ")]
-    assert headings == [
+    assert headings(notes) == [
         f"## [0.10.0]({URL}/compare/0.9.0...0.10.0) - 2025-12-11",
         f"## [0.9.0]({URL}/compare/0.1.0...0.9.0) - 2025-12-11",
         f"## [0.1.0]({URL}/commits/0.1.0) - 2025-12-11",
@@ -95,68 +102,95 @@ def test_releases_are_newest_first_without_untagged_commits():
     assert "Unreleased" not in notes
 
 
-def test_no_tags_says_so():
-    notes = render([], {})
-    assert "No release tags yet." in notes
-    assert "## " not in notes
+def test_prefixed_and_prerelease_tags_sort_numerically():
+    # Pre-releases sort a < b < rc < final; a "v" prefix does not change order.
+    notes = render(
+        ["1.0.0", "v1.0.1", "1.0.1rc1", "1.0.1b2", "1.0.1a1"],
+        {
+            "1.0.1rc1..v1.0.1": [],
+            "1.0.1b2..1.0.1rc1": [],
+            "1.0.1a1..1.0.1b2": [],
+            "1.0.0..1.0.1a1": [],
+            "1.0.0": [],
+        },
+        "v1.0.1",
+    )
+    assert [heading.split("]")[0] for heading in headings(notes)] == [
+        "## [v1.0.1",
+        "## [1.0.1rc1",
+        "## [1.0.1b2",
+        "## [1.0.1a1",
+        "## [1.0.0",
+    ]
 
 
 @pytest.mark.parametrize(
     ("subject", "rendered"),
     [
-        ("Fix hours_since_* queries", r"Fix hours\_since\_\* queries"),
+        ("Fix list_* tools", r"Fix list\_\* tools"),
         ("Use `x` and <tag> [link]", r"Use \`x\` and \<tag\> \[link\]"),
         ("Plain #17 issue", "Plain #17 issue"),
     ],
 )
 def test_subjects_escape_markdown(subject, rendered):
-    notes = render(["1.0.0"], {"refs/tags/1.0.0": [("a" * 40, subject)]})
+    notes = render(["1.0.0"], {"1.0.0": [("a" * 40, subject)]}, "1.0.0")
     assert f"- {rendered} ([aaaaaaa]" in notes
 
 
-def test_non_release_tag_fails():
-    with pytest.raises(ValueError):
-        render(["1.0.0", "v2"], {})
-
-
-@pytest.mark.parametrize("upcoming", ["3.5.6", "4.0.0"])
-def test_version_adds_section_for_untagged_commits(upcoming):
+def test_non_release_tag_is_skipped_and_reported(capsys):
+    # Commits under a skipped tag fall into the next release's range.
     notes = render(
-        ["3.5.4", "3.5.5"],
-        {
-            "refs/tags/3.5.5..HEAD": [("c" * 40, "Untagged change")],
-            "refs/tags/3.5.4..refs/tags/3.5.5": [("b" * 40, "Released")],
-            "refs/tags/3.5.4": [("a" * 40, "Older")],
-        },
-        upcoming,
+        ["1.0.0", "1.0.0-dev-someone", "1.0.1"],
+        {"1.0.0..1.0.1": [("b" * 40, "After dev tag")], "1.0.0": []},
+        "1.0.1",
     )
-    headings = [line for line in notes.splitlines() if line.startswith("## ")]
-    assert headings == [
-        f"## [{upcoming}]({URL}/compare/3.5.5...{upcoming}) - 2025-12-12",
-        f"## [3.5.5]({URL}/compare/3.5.4...3.5.5) - 2025-12-11",
+    assert "dev-someone" not in notes
+    assert f"## [1.0.1]({URL}/compare/1.0.0...1.0.1) - 2025-12-11" in notes
+    assert "After dev tag" in notes
+    assert "Skipped non-release tag: 1.0.0-dev-someone" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tag", ["3.5.5", "v3.5.5", "3.5.5rc1"])
+def test_tag_ends_changelog_without_later_tags_or_commits(tag):
+    # No log entry for "3.5.6" or HEAD: a lookup of either would raise KeyError.
+    notes = render(
+        ["3.5.4", tag, "3.5.6"],
+        {
+            f"3.5.4..{tag}": [("b" * 40, "Released")],
+            "3.5.4": [("a" * 40, "Older")],
+        },
+        tag,
+    )
+    assert headings(notes) == [
+        f"## [{tag}]({URL}/compare/3.5.4...{tag}) - 2025-12-11",
         f"## [3.5.4]({URL}/commits/3.5.4) - 2025-12-11",
     ]
-    assert notes.index("Untagged change") < notes.index("Released")
+    assert notes.index("Released") < notes.index("Older")
 
 
 @pytest.mark.parametrize(
-    ("tags", "logs", "upcoming", "error"),
+    ("tags", "tag"),
     [
-        (["1.0.0"], {}, "v1.0.1", "dot-separated numbers"),
-        (["1.0.0"], {}, "1.0.1-rc1", "dot-separated numbers"),
-        (["1.0.0", "1.2.0"], {}, "1.2.0", "must be higher than the latest tag 1.2.0"),
-        (["1.0.0", "1.2.0"], {}, "1.1.0", "must be higher than the latest tag 1.2.0"),
-        # Numeric, not string, order: 1.10.0 is higher than 1.9.0.
-        (["1.10.0"], {}, "1.9.0", "must be higher than the latest tag 1.10.0"),
-        ([], {}, "1.0.0", "needs at least one existing release tag"),
-        (
-            ["1.0.0"],
-            {"refs/tags/1.0.0..HEAD": []},
-            "1.0.1",
-            "No commits to release since 1.0.0",
-        ),
+        (["1.0.0"], "1.0.1"),
+        ([], "1.0.0"),
+        # A skipped non-release tag cannot end the changelog.
+        (["1.0.0", "1.0.0-dev"], "1.0.0-dev"),
+        # Tag names must match exactly; "v1.0.0" is a different tag.
+        (["1.0.0"], "v1.0.0"),
     ],
 )
-def test_version_is_rejected(tags, logs, upcoming, error):
-    with pytest.raises(ValueError, match=error):
-        render(tags, logs, upcoming)
+def test_tag_must_be_existing_release_tag(tags, tag):
+    with pytest.raises(ValueError, match="is not an existing release tag"):
+        render(tags, {}, tag)
+
+
+def test_no_tag_shows_help_and_writes_nothing(capsys):
+    with (
+        patch.object(sys, "argv", ["generate_changelog.py"]),
+        patch("scripts.generate_changelog.changelog") as generate,
+        patch.object(Path, "write_text") as write,
+    ):
+        main()
+    generate.assert_not_called()
+    write.assert_not_called()
+    assert "usage:" in capsys.readouterr().out

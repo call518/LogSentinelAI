@@ -97,3 +97,37 @@ def test_mismatched_remote_tag_prevents_publication(monkeypatch):
     with pytest.raises(ValueError, match="must match"):
         release.publish_release("owner/repo", "1.2.0")
     assert command.call_count == 2
+
+
+def test_cli_attaches_changelog_to_new_release(monkeypatch, tmp_path):
+    asset = tmp_path / "CHANGELOG.md"
+    asset.write_text("# Changelog\n", encoding="utf-8")
+    command = Mock(side_effect=["current", "current", "current", "[[]]", ""])
+    monkeypatch.setattr(release, "command", command)
+    monkeypatch.setattr(release, "release_notes", Mock(return_value="release notes"))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setattr("sys.argv", ["publish_release.py", "1.2.0", str(asset)])
+
+    release.main()
+
+    assert command.call_args.args[:4] == ("gh", "release", "create", "1.2.0")
+    assert command.call_args.args[-1] == str(asset)
+
+
+def test_missing_asset_prevents_publication(monkeypatch, tmp_path):
+    command = Mock()
+    monkeypatch.setattr(release, "command", command)
+    with pytest.raises(ValueError, match="Release assets not found"):
+        release.publish_release(
+            "owner/repo", "1.2.0", (str(tmp_path / "CHANGELOG.md"),)
+        )
+    command.assert_not_called()
+
+
+@pytest.mark.parametrize("tag", ["v1.2.0", "1.2.0rc1"])
+def test_publish_tag_rule_remains_numeric(monkeypatch, tag):
+    command = Mock()
+    monkeypatch.setattr(release, "command", command)
+    with pytest.raises(ValueError, match="dot-separated numbers"):
+        release.publish_release("owner/repo", tag)
+    command.assert_not_called()

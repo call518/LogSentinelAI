@@ -161,7 +161,7 @@ logsentinelai-geoip-lookup   → utils/geoip_lookup.py:main()
 - **Package data**: `.env.template` included via `MANIFEST.in` and `tool.setuptools.package-data`
 - **Development setup**: `uv venv`, `uv sync`, `uv pip install -e .`
 - **Local testing**: Copy `.env.template` → `.env`, set API keys, test with sample logs
-- **Release workflow**: Git tag → GitHub Actions → TestPyPI → PyPI (automatic)
+- **Release workflow**: Pushing an annotated `X.Y.Z` tag starts GitHub Actions, which generates `CHANGELOG.md`, publishes to TestPyPI and PyPI, then attaches the changelog to the GitHub Release.
 
 ### Container & Infrastructure Integration  
 - **Docker-based LLM deployment**: Ollama and vLLM run in containers with OpenAI-compatible APIs

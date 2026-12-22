@@ -107,14 +107,15 @@ def analyze_your_logs(log_file: str) -> list[YourLogEntry]:
 
 ## 🚀 Release Process
 
-- **Versioning**: Semantic versioning (e.g., `0.2.4`)
-- **Tags**: Numeric only, no 'v' prefix
-- **Publishing**: Automated via GitHub Actions
+Create and push an annotated release tag in `X.Y.Z` format.
 
 ```bash
-git tag 0.2.4
-git push origin 0.2.4
+git tag -a X.Y.Z -m X.Y.Z && git push origin X.Y.Z
 ```
+
+GitHub Actions generates `CHANGELOG.md` for the pushed tag before publishing
+to TestPyPI and PyPI. It attaches the file to the corresponding GitHub Release.
+The repository ignores the generated file.
 
 ## 📋 Commit Guidelines
 

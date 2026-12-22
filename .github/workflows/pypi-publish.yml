@@ -27,6 +27,15 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+      - name: Generate CHANGELOG.md
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python scripts/generate_changelog.py "$RELEASE_TAG"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: changelog
+          path: CHANGELOG.md
+          if-no-files-found: error
 
   publish-to-testpypi:
     name: Publish to TestPyPI
@@ -90,5 +99,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11.x"
+      - uses: actions/download-artifact@v8
+        with:
+          name: changelog
+          path: changelog/
       - name: Publish Release with Commit Messages
-        run: python scripts/publish_release.py "$RELEASE_TAG"
+        run: python scripts/publish_release.py "$RELEASE_TAG" changelog/CHANGELOG.md
